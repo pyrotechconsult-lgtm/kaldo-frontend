@@ -1,0 +1,29 @@
+import { $, $$, esc, f, stageName, save, toast } from "./js/util.js";
+import { clearCharts, cursor } from "./js/charts.js";
+import { VIEWS } from "./js/views.js";
+import { scenario } from "./js/scenario.js";
+import { base, call } from "./js/api.js";
+const S = { r2: null, r1: null, run: "fixed", m: 0, playing: false, live: false, stream: 5, st: {}, el: "Cu", route: "matte", view: "desk", active: null };
+const cur = () => S.r2[S.run] || S.r2.fixed, s = () => cur().series, end = () => s().t.length - 1;
+const ctx = { S, cur, s, seek: v => seek(v), refresh: () => show(S.view), go: v => location.hash === "#" + v ? show(v) : (location.hash = v), accept, csv };
+const V = VIEWS(ctx); const all = {}; for (const [k, v] of Object.entries(V)) { all[k] = v; if (k === "flow") all.scenario = scenario(ctx); }
+
+function csv() { const q = s(), k = Object.keys(q); save(`kaldo-twin-${S.run}-trajectory.csv`, [k.join(","), ...q.t.map((_, i) => k.map(c => q[c][i] ?? "").join(","))].join("\n"), "text/csv"); }
+function accept(r, live = true) { S.r2 = r; S.active = r.inputs; S.live = live; S.when = live ? new Date() : null; S.st = {}; S.draft = structuredClone(r.inputs); if (!r.guided) S.run = "fixed"; S.route = r.fixed.screen.route === "metal_only" ? "black_copper" : r.fixed.screen.route; chrome(); seek(Math.min(S.m || 60, end())); }
+function chrome() {
+  $("#asset").textContent = S.r2.inputs.vessel.label; const c = $("#source"); c.textContent = S.live ? "Live calculation" : "Saved replay"; c.className = "chip " + (S.live ? "ok" : "warn"); $("#scrub").max = end(); $("#run option[value=guided]").disabled = !S.r2.guided; $("#run").value = S.run;
+  $("#stagebar").innerHTML = S.r2.fixed.stages.map(q => `<span style="flex:${q.end - q.start}" title="${stageName(q.name)}">${stageName(q.name)}</span>`).join("");
+  let g = ""; $("#nav").innerHTML = Object.entries(all).map(([k, v]) => { const h = v.g !== g ? `<h3>${v.g}</h3>` : ""; g = v.g; return h + `<button data-v="${k}" ${k === S.view ? 'aria-current="page"' : ""}>${v.t}${k === "alarms" && cur().alarms.length ? `<span class="cnt">${cur().alarms.length}</span>` : ""}</button>`; }).join(""); $$("#nav button").forEach(b => b.onclick = () => ctx.go(b.dataset.v));
+}
+function top() { const q = s(), i = Math.min(S.m, end()), t = (n, v, u) => `<div><span>${n}</span><b>${v}</b> <small>${u}</small></div>`; $("#topkpi").innerHTML = t("Stage", stageName(S.r2.inputs.recipe[q.stage[i]].name), "") + t("Bath", f(q.T_bath[i], 0), "°C") + t("Matte grade", f(q.grade[i], 1), q.grade[i] == null ? "" : "% Cu") + t("Raw SO2", f(q.so2_kg_min[i], 1), "kg/min") + t("Lance O2", f(q.o2_nm3_h[i], 0), "Nm³/h") + t("Input status", S.r2.inputs.quality, ""); }
+function seek(v) { S.m = Math.max(0, Math.min(end(), Math.round(v))); $("#scrub").value = S.m; $("#clock").textContent = `${S.m} / ${end()} min`; $$("#stagebar span").forEach((q, i) => q.classList.toggle("on", s().stage[S.m] === i)); top(); cursor(S.m); all[S.view].tick?.(); }
+async function show(v) { if (!all[v]) v = "desk"; if (S.view && all[S.view].off) all[S.view].off(); S.view = v; clearCharts(); const m = $("#main"); m.innerHTML = ""; m.scrollTop = 0; chrome(); $("#nav").classList.remove("open"); $("#menu").setAttribute("aria-expanded", "false"); document.title = all[v].t + " | KALDO-TWIN"; try { await all[v].r(m); } catch (e) { console.error(e); m.innerHTML = `<div class="note crit">This section could not be drawn: ${esc(e.message)}</div>`; } if (S.view === v) seek(S.m); }
+let timer; function play(on) { S.playing = on; $("#play").textContent = on ? "❚❚" : "▶"; $("#play").setAttribute("aria-label", on ? "Pause" : "Play"); clearInterval(timer); if (S.v3) S.v3.playing = on; if (on) { if (S.m >= end()) seek(0); timer = setInterval(() => { if (S.m >= end()) return play(false); seek(S.m + 1); }, 900 / +$("#speed").value); } }
+$("#play").onclick = () => play(!S.playing); $("#back").onclick = () => seek(S.m - 1); $("#fwd").onclick = () => seek(S.m + 1); $("#rst").onclick = () => { play(false); seek(0); }; $("#speed").onchange = () => S.playing && play(true); $("#scrub").oninput = e => seek(+e.target.value); $("#run").onchange = e => { S.run = e.target.value; S.m = Math.min(S.m, end()); show(S.view); };
+$("#menu").onclick = () => { const o = $("#nav").classList.toggle("open"); $("#menu").setAttribute("aria-expanded", o); }; const theme = t => { document.documentElement.dataset.theme = t; $("#theme").textContent = t === "dark" ? "Day desk" : "Night desk"; try { localStorage.setItem("kaldo-theme", t); } catch { } }; $("#theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); try { const t = localStorage.getItem("kaldo-theme"); if (t) theme(t); } catch { }
+addEventListener("hashchange", () => show(location.hash.slice(1))); addEventListener("keydown", e => { if (/INPUT|SELECT|TEXTAREA|BUTTON/.test(e.target.tagName)) return; if (e.key === " ") { e.preventDefault(); play(!S.playing); } else if (e.key === "ArrowRight") seek(S.m + 1); else if (e.key === "ArrowLeft") seek(S.m - 1); });
+async function health() { const c = $("#api"); if (!base) { c.textContent = "API not set"; c.className = "chip warn"; return false; } try { await call("/health", undefined, 60000); c.textContent = "API online"; c.className = "chip ok"; return true; } catch (e) { c.textContent = "API offline"; c.className = "chip bad"; c.title = e.message; return false; } }
+(async () => {
+  try { const r = await (await fetch("examples/replay.json")).json(); S.r1 = r.reference; S.m = 60; accept(r.engineering, false); } catch (e) { $("#main").innerHTML = `<div class="note crit">The saved replay could not be read: ${esc(e.message)}</div>`; }
+  await show(location.hash.slice(1) || "desk"); await health(); setInterval(health, 60000); window.KALDO = { S, seek, show, play };
+})();
